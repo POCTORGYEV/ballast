@@ -1,0 +1,9 @@
+# Foundry artifacts
+cache/
+out/
+broadcast/
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
