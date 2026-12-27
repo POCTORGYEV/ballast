@@ -243,6 +243,120 @@ contract BallastVaultTest is Test {
         assertEq(asset.balanceOf(alice) - before, MIN_DEPOSIT / 2 + 50e18);
     }
 
+    // ------------------------------------------------------------------
+    // Audit-fix regressions (expert review findings C-1, H-1, L-2)
+    // ------------------------------------------------------------------
+
+    /// @dev C-1: a recipient of transferred shares must not inherit the emission
+    ///      history of those shares, and bouncing shares between accounts must
+    ///      never allow re-claiming the same emissions.
+    function test_Rewards_TransferSettlesBothSides_NoDoubleClaim() public {
+        _approveAndDeposit(alice, MIN_DEPOSIT);
+
+        // Operator funds emissions, then starts them at 2 tokens/sec.
+        asset.mint(address(this), 10_000e18);
+        asset.approve(address(vault), 10_000e18);
+        vault.fundRewards(10_000e18);
+        vault.setRewardRate(2e18);
+
+        skip(3_600); // window 1: alice (sole holder) accrues 7_200e18
+        assertEq(vault.pendingRewards(alice), 7_200e18);
+
+        // Bob receives half of the shares AFTER emissions have accrued.
+        vm.prank(alice);
+        vault.transfer(bob, MIN_DEPOSIT / 2);
+
+        // The transfer settles both sides: bob starts from a clean snapshot and
+        // must NOT be credited with alice's pre-transfer emission history...
+        assertEq(vault.pendingRewards(bob), 0);
+        // ...while alice keeps exactly what she earned while holding the shares.
+        assertEq(vault.rewards(alice), 7_200e18);
+
+        // Bounce the same shares back and forth across two more emission windows:
+        // total claims must never exceed what was actually emitted (no re-claim).
+        skip(3_600); // window 2: split 50/50 -> alice +3_600e18, bob +3_600e18
+        vm.prank(bob);
+        vault.transfer(alice, MIN_DEPOSIT / 2);
+        skip(3_600); // window 3: alice holds everything again -> +7_200e18 live
+
+        assertEq(vault.pendingRewards(alice), 10_800e18 + 7_200e18);
+        assertEq(vault.rewards(bob), 3_600e18);
+
+        // Hard invariant: claimable across all accounts <= total emissions.
+        uint256 totalEmitted = 2e18 * (3 * 3_600);
+        assertLe(vault.pendingRewards(alice) + vault.rewards(bob), totalEmitted);
+    }
+
+    /// @dev M-1: changing the emission rate mid-stream applies the old rate to the
+    ///      elapsed window and the new rate only from now on — no retroactive
+    ///      re-pricing in either direction (increase or decrease).
+    function test_Rewards_RateChange_MidStream_NoRetroactiveRepricing() public {
+        _approveAndDeposit(alice, MIN_DEPOSIT);
+
+        asset.mint(address(this), 10_000e18);
+        asset.approve(address(vault), 10_000e18);
+        vault.fundRewards(10_000e18);
+
+        vault.setRewardRate(2e18); // window A at 2 tokens/sec
+        skip(3_600);              // alice accrues exactly 7_200e18
+
+        vault.setRewardRate(4e18); // double the rate mid-stream (owner)
+        skip(3_600);               // window B at the new rate: +14_400e18
+
+        assertEq(vault.pendingRewards(alice), 7_200e18 + 14_400e18);
+
+        vault.setRewardRate(1e18); // halve it again — earlier windows keep their value
+        skip(3_600);               // window C at the reduced rate: +3_600e18
+
+        assertEq(vault.pendingRewards(alice), 7_200e18 + 14_400e18 + 3_600e18);
+    }
+
+    /// @dev H-1: funding the reward reserve must not inflate the share price —
+    ///      funded assets are set aside for claims and excluded from totalAssets(),
+    ///      so they cannot be distributed twice (once as rewards, once via rate).
+    function test_RewardFunding_DoesNotInflateSharePrice() public {
+        _approveAndDeposit(alice, MIN_DEPOSIT); // first deposit at 1:1
+
+        asset.mint(address(this), 5_000e18);
+        asset.approve(address(vault), 5_000e18);
+        vault.fundRewards(5_000e18);
+
+        assertEq(vault.rewardReserve(), 5_000e18);
+        // The reserve is excluded: alice's shares are still worth exactly MIN_DEPOSIT.
+        assertEq(vault.totalAssets(), MIN_DEPOSIT);
+        assertEq(vault.convertToAssets(MIN_DEPOSIT), MIN_DEPOSIT);
+
+        // A second depositor gets a fair 1:1 rate — not diluted by the funding.
+        _approveAndDeposit(bob, 2_000e18);
+        assertEq(vault.balanceOf(bob), 2_000e18);
+    }
+
+    /// @dev L-2: the emergency stop must freeze the share-token surface as well,
+    ///      otherwise paused users could still move (and settle) shares.
+    function test_Pause_BlocksShareTransfers() public {
+        _approveAndDeposit(alice, MIN_DEPOSIT);
+        vm.prank(alice);
+        vault.transfer(bob, 100e18);
+
+        vm.prank(alice);
+        vault.approve(bob, 100e18); // allowance setup is not gated by pause
+
+        vault.pause();
+
+        vm.expectRevert(bytes("Pausable: paused"));
+        vm.prank(alice);
+        vault.transfer(bob, 100e18);
+
+        vm.expectRevert(bytes("Pausable: paused"));
+        vm.prank(bob);
+        vault.transferFrom(alice, bob, 100e18);
+
+        vault.unpause();
+        vm.prank(alice);
+        vault.transfer(bob, 100e18); // works again after resume
+        assertEq(vault.balanceOf(bob), 200e18);
+    }
+
     function test_Rewards_RateCap() public {
         uint256 maxRate = BallastVault(address(vault)).MAX_REWARD_RATE();
 
