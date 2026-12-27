@@ -29,6 +29,41 @@ library Math {
         result = _divByProbe(n_hi, n_lo, denominator);
     }
 
+    /// @notice Returns ceil(x * y / denominator) with full precision.
+    /// @param x Numerator factor A.
+    /// @param y Numerator factor B.
+    /// @param denominator Divisor (must be non-zero).
+    /// @return result ceil(x*y/denominator), which must fit in uint256.
+    /// @dev Reverts with "Math: division by zero" if denominator == 0 and
+    ///      with "Math: overflow" when the exact ceiling does not fit in uint256.
+    function mulDivCeil(uint256 x, uint256 y, uint256 denominator) internal pure returns (uint256 result) {
+        require(denominator > 0, "Math: division by zero");
+        if (x == 0 || y == 0) return 0;
+
+        (uint256 n_hi, uint256 n_lo) = _mul512(x, y);
+
+        // Ceiling overflow guard: ceil(P/d) fits in 256 bits iff P <= d*(2^256 - 1),
+        // equivalently P + d <= d*2^256 (all values integral). Compute P + d as a
+        // base-2^256 digit pair and compare against the bound exactly.
+        uint256 s_lo = n_lo + denominator;
+        bool carryLo = s_lo < n_lo;
+        uint256 s_hi = n_hi + (carryLo ? 1 : 0);
+        bool carryHi = s_hi < n_hi; // true only when n_hi == max and carryLo: S >= 2^512
+        require(
+            !carryHi && (s_hi < denominator || (s_hi == denominator && s_lo == 0)),
+            "Math: overflow"
+        );
+
+        result = _divByProbe(n_hi, n_lo, denominator); // floor(P/d)
+
+        // Round up when the division is inexact: P % d > 0 iff P != q*d.
+        (uint256 t_hi, uint256 t_lo) = _mul512(result, denominator);
+        if (!(t_hi == n_hi && t_lo == n_lo)) {
+            require(result < type(uint256).max, "Math: overflow"); // guard above implies it fits
+            result += 1;
+        }
+    }
+
     /// @notice Returns ceil(x / y).
     function divUp(uint256 x, uint256 y) internal pure returns (uint256) {
         require(y > 0, "Math: division by zero");
