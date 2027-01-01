@@ -119,3 +119,7 @@ vault.transferOwnership(newOwner);            // step 1 of two-step handover
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+---
+
+🌐 **Portfolio:** [poctorgyev.github.io](https://poctorgyev.github.io) — all projects, tech stack & contact.
